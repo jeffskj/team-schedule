@@ -22,9 +22,9 @@ def parse(text):
     return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
-def noon(day):
-    # Unset times carry a placeholder near midnight, which would land on the wrong day in Seattle.
-    return datetime(day.year, day.month, day.day, 12, tzinfo=EASTERN)
+def unset(day):
+    # Evening keeps the right date in Seattle and sorts after the first game of a doubleheader.
+    return datetime(day.year, day.month, day.day, 20, tzinfo=EASTERN)
 
 
 def nfl():
@@ -36,19 +36,19 @@ def nfl():
             sides = {team["team"]["abbreviation"]: team["homeAway"] for team in game["competitors"]}
             home = sides.pop("SEA") == "home"
             start, known = parse(event["date"]), game["timeValid"]
-            yield (start if known else noon(start.astimezone(EASTERN))), next(iter(sides)), home, known
+            yield (start if known else unset(start.astimezone(EASTERN))), next(iter(sides)), home, known
 
 
 def mlb():
     today = datetime.now(EASTERN).date()
     for day in fetch(MLB.format(today - timedelta(days=1), today + timedelta(days=21)))["dates"]:
         for game in day["games"]:
-            if game["status"]["detailedState"].startswith(("Postponed", "Cancelled")):
+            if game["status"]["detailedState"].startswith(("Postponed", "Cancelled", "Canceled")):
                 continue
-            home = game["teams"]["home"]["team"]["id"] == MARINERS
-            opponent = game["teams"]["away" if home else "home"]["team"]["abbreviation"]
-            known = not game["status"]["startTimeTBD"]
-            start = parse(game["gameDate"]) if known else noon(parse(game["officialDate"]))
+            home = game["teams"]["home"]["team"].get("id") == MARINERS
+            opponent = game["teams"]["away" if home else "home"]["team"].get("abbreviation", "TBD")
+            known = not game["status"].get("startTimeTBD", False)
+            start = parse(game["gameDate"]) if known else unset(parse(game["officialDate"]))
             yield start, opponent, home, known
 
 
