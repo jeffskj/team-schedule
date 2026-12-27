@@ -1,0 +1,70 @@
+"""Writes site/schedule.json: upcoming Seahawks and Mariners games as [start, opponent, home, time known]."""
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
+
+EASTERN = ZoneInfo("America/New_York")
+NFL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/sea/schedule?seasontype={}"
+MLB = ("https://statsapi.mlb.com/api/v1/schedule?sportId=1&teamId=136&hydrate=team&startDate={}&endDate={}"
+       "&gameType=R,F,D,L,W")
+MARINERS = 136
+
+
+def fetch(url):
+    with urlopen(Request(url, headers={"User-Agent": "team-schedule"}), timeout=30) as response:
+        return json.load(response)
+
+
+def parse(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def noon(day):
+    # Unset times carry a placeholder near midnight, which would land on the wrong day in Seattle.
+    return datetime(day.year, day.month, day.day, 12, tzinfo=EASTERN)
+
+
+def nfl():
+    for season_type in (2, 3):
+        for event in fetch(NFL.format(season_type))["events"]:
+            game = event["competitions"][0]
+            if game["status"]["type"]["name"] in ("STATUS_POSTPONED", "STATUS_CANCELED"):
+                continue
+            sides = {team["team"]["abbreviation"]: team["homeAway"] for team in game["competitors"]}
+            home = sides.pop("SEA") == "home"
+            start, known = parse(event["date"]), game["timeValid"]
+            yield (start if known else noon(start.astimezone(EASTERN))), next(iter(sides)), home, known
+
+
+def mlb():
+    today = datetime.now(EASTERN).date()
+    for day in fetch(MLB.format(today - timedelta(days=1), today + timedelta(days=21)))["dates"]:
+        for game in day["games"]:
+            if game["status"]["detailedState"].startswith(("Postponed", "Cancelled")):
+                continue
+            home = game["teams"]["home"]["team"]["id"] == MARINERS
+            opponent = game["teams"]["away" if home else "home"]["team"]["abbreviation"]
+            known = not game["status"]["startTimeTBD"]
+            start = parse(game["gameDate"]) if known else noon(parse(game["officialDate"]))
+            yield start, opponent, home, known
+
+
+def upcoming(games, count):
+    cutoff = time.time() - 4 * 3600
+    rows = sorted([int(start.timestamp()), opponent, home, known] for start, opponent, home, known in games)
+    return [row for row in rows if row[0] > cutoff][:count]
+
+
+if __name__ == "__main__":
+    schedule = {
+        # Changes daily on purpose: GitHub disables scheduled jobs after 60 days without a commit.
+        "updated": datetime.now(timezone.utc).date().isoformat(),
+        "nfl": upcoming(nfl(), 5),
+        "mlb": upcoming(mlb(), 12),
+    }
+    path = Path("site/schedule.json")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(schedule, separators=(",", ":")) + "\n", encoding="utf-8")
