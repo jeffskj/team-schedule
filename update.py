@@ -1,4 +1,4 @@
-"""Writes site/schedule.json: upcoming Seahawks and Mariners games as [start, opponent, home, time known]."""
+"""Writes site/schedule.json: upcoming Seahawks and Mariners games as [start, opponent, home, time known, game ID]."""
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -33,10 +33,11 @@ def nfl():
             game = event["competitions"][0]
             if game["status"]["type"]["name"] in ("STATUS_POSTPONED", "STATUS_CANCELED"):
                 continue
-            sides = {team["team"]["abbreviation"]: team["homeAway"] for team in game["competitors"]}
-            home = sides.pop("SEA") == "home"
+            sides = {team["team"]["abbreviation"]: team for team in game["competitors"]}
+            home = sides.pop("SEA")["homeAway"] == "home"
             start, known = parse(event["date"]), game["timeValid"]
-            yield (start if known else unset(start.astimezone(EASTERN))), next(iter(sides)), home, known
+            opponent, team = next(iter(sides.items()))
+            yield (start if known else unset(start.astimezone(EASTERN))), opponent, home, known, event["id"], team["id"]
 
 
 def mlb():
@@ -49,12 +50,12 @@ def mlb():
             opponent = game["teams"]["away" if home else "home"]["team"].get("abbreviation", "TBD")
             known = not game["status"].get("startTimeTBD", False)
             start = parse(game["gameDate"]) if known else unset(parse(game["officialDate"]))
-            yield start, opponent, home, known
+            yield start, opponent, home, known, str(game["gamePk"])
 
 
 def upcoming(games, count):
     cutoff = time.time() - 4 * 3600
-    rows = sorted([int(start.timestamp()), opponent, home, known] for start, opponent, home, known in games)
+    rows = sorted([int(start.timestamp()), *rest] for start, *rest in games)
     return [row for row in rows if row[0] > cutoff][:count]
 
 
